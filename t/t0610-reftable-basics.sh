@@ -368,21 +368,6 @@ test_expect_success 'ref transaction: alternating table sizes are compacted' '
 	test_line_count = 2 repo/.git/reftable/tables.list
 '
 
-check_fsync_events () {
-	local trace="$1" &&
-	shift &&
-
-	cat >expect &&
-	sed -n \
-		-e '/^{"event":"counter",.*"category":"fsync",/ {
-			s/.*"category":"fsync",//;
-			s/}$//;
-			p;
-		}' \
-		<"$trace" >actual &&
-	test_cmp expect actual
-}
-
 test_expect_success 'ref transaction: writes are synced' '
 	test_when_finished "rm -rf repo" &&
 	git init repo &&
@@ -392,9 +377,7 @@ test_expect_success 'ref transaction: writes are synced' '
 	GIT_TEST_FSYNC=true \
 		git -C repo -c core.fsync=reference \
 		-c core.fsyncMethod=fsync update-ref refs/heads/branch HEAD &&
-	check_fsync_events trace2.txt <<-EOF
-	"name":"hardware-flush","count":4
-	EOF
+	test_trace2_counter fsync hardware-flush 4 <trace2.txt
 '
 
 test_expect_success 'ref transaction: empty transaction in empty repo' '
@@ -600,9 +583,7 @@ test_expect_success 'packed-refs: writes are synced' '
 	GIT_TEST_FSYNC=true \
 		git -C repo -c core.fsync=reference \
 		-c core.fsyncMethod=fsync pack-refs &&
-	check_fsync_events trace2.txt <<-EOF
-	"name":"hardware-flush","count":2
-	EOF
+	test_trace2_counter fsync hardware-flush 2 <trace2.txt
 '
 
 test_expect_success 'ref iterator: bogus names are flagged' '
@@ -909,6 +890,36 @@ test_expect_success 'reflog: expiry empties reflog' '
 		git reflog show --format="%gs" refs/heads/branch >actual &&
 		test_must_be_empty actual &&
 		test-tool ref-store main reflog-exists refs/heads/branch
+	)
+'
+
+test_expect_success 'reflog: expiry without changes does not write tables' '
+	test_when_finished "rm -rf repo" &&
+	git init repo &&
+	(
+		cd repo &&
+
+		test_commit A &&
+		test_commit B &&
+		test_commit C &&
+		cp .git/reftable/tables.list expect &&
+
+		git reflog expire --all --expire=never --expire-unreachable=never &&
+		test_cmp expect .git/reftable/tables.list &&
+
+		git reflog expire --all --rewrite \
+			--expire=never --expire-unreachable=never &&
+		test_cmp expect .git/reftable/tables.list &&
+
+		git reflog expire --all --updateref \
+			--expire=never --expire-unreachable=never &&
+		test_cmp expect .git/reftable/tables.list &&
+
+		git reflog expire --all --dry-run --expire=all &&
+		test_cmp expect .git/reftable/tables.list &&
+
+		git reflog expire --all --expire=all &&
+		! test_cmp expect .git/reftable/tables.list
 	)
 '
 
